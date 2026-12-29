@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process"
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"
+import { closeSync, constants, existsSync, fstatSync, mkdtempSync, openSync, readFileSync, readSync, rmSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -13,7 +13,10 @@ const FAIL_BACKOFF_MS = 60 * 1000
 const STRUCTURAL_BACKOFF_MS = 10 * 60 * 1000
 const NATIVE_TIMEOUT_MS = 15_000
 const WINE_TIMEOUT_MS = 25_000
-const MAX_TOKEN_FILE_BYTES = 8192
+const MAX_TOKEN_FILE_BYTES = 65536
+const MAX_WORKER_STDOUT_BYTES = 131072
+const MAX_WORKER_STDERR_BYTES = 2048
+const FILE_TOO_LARGE = Symbol("file too large")
 
 const DEFAULT_SHIM_DIRS = [
   join(homedir(), ".local", "share", "magpie-workbuddy-turing-shim"),
@@ -71,27 +74,49 @@ function toWslWinPath(posixPath) {
   return `${m[1].toUpperCase()}:\\${m[2].replace(/\//g, "\\")}`
 }
 
+function readBoundedFile(path, maxBytes) {
+  // Keep symlinks usable for mounted secrets. Check and read the same open file.
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
+  try {
+    const st = fstatSync(fd)
+    if (!st.isFile() || st.size <= 0) return null
+    if (st.size > maxBytes) return FILE_TOO_LARGE
+    const buffer = Buffer.allocUnsafe(maxBytes + 1)
+    let bytes = 0
+    while (bytes <= maxBytes) {
+      const count = readSync(fd, buffer, bytes, buffer.length - bytes, null)
+      if (!count) return buffer.toString("utf8", 0, bytes)
+      bytes += count
+    }
+    return FILE_TOO_LARGE
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function validDeviceToken(token) {
+  return token.length >= 100 && /^v3:[\x21-\x7e]+$/.test(token)
+}
+
 function readTokenFile(filePath) {
   const p = String(filePath || "").trim()
-  if (!p || !existsSync(p)) return { token: "", error: "token-file-missing" }
+  if (!p) return { token: "", error: "token-file-missing" }
   try {
-    const st = statSync(p)
-    if (!st.isFile() || st.size <= 0 || st.size > MAX_TOKEN_FILE_BYTES) {
-      return { token: "", error: "token-file-invalid-size" }
-    }
-    const raw = readFileSync(p, "utf8").trim()
+    const content = readBoundedFile(p, MAX_TOKEN_FILE_BYTES)
+    if (content === null || content === FILE_TOO_LARGE) return { token: "", error: "token-file-invalid-size" }
+    const raw = content.trim()
     if (!raw) return { token: "", error: "token-file-empty" }
     let tok = raw
     if (raw.startsWith("{")) {
       const parsed = JSON.parse(raw)
       tok = typeof parsed?.token === "string" ? parsed.token.trim() : ""
     }
-    if (!tok.startsWith("v3:") || tok.length < 100) {
+    if (!validDeviceToken(tok)) {
       return { token: "", error: "token-file-malformed" }
     }
     return { token: tok, error: null }
-  } catch {
-    return { token: "", error: "token-file-unreadable" }
+  } catch (error) {
+    return { token: "", error: error.code === "ENOENT" ? "token-file-missing" : "token-file-unreadable" }
   }
 }
 
@@ -192,8 +217,7 @@ function parseWorkerClose({ code, signal, stdout = "", stderr = "", outFileConte
   try {
     const msg = JSON.parse(lastLine)
     const tok = typeof msg?.token === "string" ? msg.token.trim() : ""
-    const validOutFileToken = fromOutFile && tok.startsWith("v3:") && tok.length >= 100
-    if ((code === 0 || validOutFileToken) && msg?.ok && tok) {
+    if ((code === 0 || fromOutFile) && msg?.ok && validDeviceToken(tok)) {
       return { ok: true, token: tok, ms: msg.ms ?? 0, error: null }
     }
     return { ok: false, token: "", ms: 0, error: `${msg?.reason || "exit-" + code}` }
@@ -257,8 +281,10 @@ function spawnWorkerOnce(rt) {
 
   return new Promise((resolve) => {
     let settled = false
-    let stdout = ""
+    const stdout = []
+    let stdoutBytes = 0
     let stderr = ""
+    let stderrBytes = 0
     let outPoll = null
     let killTimer
     const cleanupOutFile = () => {
@@ -293,34 +319,49 @@ function spawnWorkerOnce(rt) {
     }, timeoutMs + 4000)
     if (typeof killTimer.unref === "function") killTimer.unref()
 
+    const readWorkerOutput = () => {
+      if (!outFileLinux) return null
+      try { return readBoundedFile(outFileLinux, MAX_WORKER_STDOUT_BYTES) ?? "" } catch { return null }
+    }
+    const finishWorkerOutput = (code, signal, outFileContent) => {
+      if (outFileContent === FILE_TOO_LARGE) {
+        return done({ tok: "", err: "worker-output-too-large", structural: false })
+      }
+      const parsed = parseWorkerClose({ code, signal, stdout: Buffer.concat(stdout, stdoutBytes).toString("utf8"), stderr, outFileContent })
+      if (parsed.ok) return done({ tok: parsed.token, ms: parsed.ms, err: null, structural: false })
+      done({ tok: "", err: parsed.error, structural: code === 1 })
+    }
+
     // On Linux Wine, TuringShieldSDK.dll writes outFile atomically via renameSync
     // in ~1-2s, while background WMI/WinHTTP threads can stall CRT exit() for 60s
     // or abort during C++ static teardown. Harvest outFile as soon as it lands.
     if (outFileLinux) {
       outPoll = setInterval(() => {
-        if (settled || !existsSync(outFileLinux)) return
-        let outFileContent = null
-        try { outFileContent = readFileSync(outFileLinux, "utf8") } catch {}
-        if (!outFileContent) return
-        const parsed = parseWorkerClose({ code: 0, signal: null, stdout: "", stderr, outFileContent })
+        if (settled) return
+        const outFileContent = readWorkerOutput()
+        if (outFileContent === null) return
         try { child.kill("SIGKILL") } catch {}
-        if (parsed.ok) {
-          done({ tok: parsed.token, ms: parsed.ms, err: null, structural: false })
-        } else {
-          done({ tok: "", err: parsed.error, structural: false })
-        }
+        finishWorkerOutput(0, null, outFileContent)
       }, 80)
       if (typeof outPoll.unref === "function") outPoll.unref()
     }
 
     if (child.stdout) {
       child.stdout.on("data", (chunk) => {
-        if (stdout.length < 32768) stdout += String(chunk)
+        if (settled) return
+        stdoutBytes += chunk.length
+        if (stdoutBytes > MAX_WORKER_STDOUT_BYTES) {
+          try { child.kill("SIGKILL") } catch {}
+          return done({ tok: "", err: "worker-output-too-large", structural: false })
+        }
+        stdout.push(chunk)
       })
     }
     if (child.stderr) {
       child.stderr.on("data", (chunk) => {
-        if (stderr.length < 2048) stderr += String(chunk)
+        const kept = chunk.subarray(0, MAX_WORKER_STDERR_BYTES - stderrBytes)
+        stderr += kept.toString("utf8")
+        stderrBytes += kept.length
       })
     }
     child.on("error", (e) => {
@@ -328,15 +369,7 @@ function spawnWorkerOnce(rt) {
     })
     child.on("close", (code, signal) => {
       if (settled) return
-      let outFileContent = null
-      if (outFileLinux && existsSync(outFileLinux)) {
-        try { outFileContent = readFileSync(outFileLinux, "utf8") } catch {}
-      }
-      const parsed = parseWorkerClose({ code, signal, stdout, stderr, outFileContent })
-      if (parsed.ok) {
-        return done({ tok: parsed.token, ms: parsed.ms, err: null, structural: false })
-      }
-      done({ tok: "", err: parsed.error, structural: code === 1 })
+      finishWorkerOutput(code, signal, readWorkerOutput())
     })
   })
 }
@@ -401,9 +434,22 @@ export async function getTuringToken() {
 }
 
 // Attaches X-Device-Token for CN WorkBuddy ONLY; never touches workbuddy-ai or API-key sessions.
-export async function attachTuringToken(site, headers, account) {
+export async function attachTuringToken(site, headers, account, signal) {
   if (!site || site.ai || account?.source === "key") return false
-  const tok = await getTuringToken()
+  signal?.throwIfAborted()
+  const pending = getTuringToken()
+  let abort
+  let tok
+  try {
+    const cancelled = signal && new Promise((_, reject) => {
+      abort = () => reject(signal.reason)
+      signal.addEventListener("abort", abort, { once: true })
+    })
+    tok = await (cancelled ? Promise.race([pending, cancelled]) : pending)
+    signal?.throwIfAborted()
+  } finally {
+    if (abort) signal.removeEventListener("abort", abort)
+  }
   if (!tok) return false
   if (headers instanceof Headers) {
     headers.set("X-Device-Token", tok)
@@ -442,6 +488,7 @@ export const _test = {
   resolveNodeBin,
   readTokenFile,
   parseWorkerClose,
+  spawnWorkerOnce,
   toWinePath,
   toWslWinPath,
   resetCache() {

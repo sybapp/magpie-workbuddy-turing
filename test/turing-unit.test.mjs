@@ -9,6 +9,8 @@ import { attachTuringToken, getTuringToken, getTuringStatus, _test } from "../tu
 import sdk from "../shim/sdk.cjs"
 import { windowsWorkerEnv } from "../windows-client.mjs"
 
+process.env.NODE_ENV = "test"
+
 const WORKER_PATH = fileURLToPath(new URL("../turing-worker.cjs", import.meta.url))
 const realpath = realpathSync.native || realpathSync
 
@@ -91,7 +93,7 @@ test("resolveSdkDir returns empty string when explicit override lacks native bin
 
 test("toWinePath and toWslWinPath convert Linux paths accurately", () => {
   assert.equal(_test.toWinePath("/home/ubuntu/.local/share/sdk"), "Z:\\home\\ubuntu\\.local\\share\\sdk")
-  assert.equal(_test.toWslWinPath("/mnt/c/Users/Alice/WorkBuddy"), "C:\\Users\\Alice\\WorkBuddy")
+  assert.equal(_test.toWslWinPath("/mnt/c/WorkBuddy"), "C:\\WorkBuddy")
   assert.equal(_test.toWslWinPath("/opt/not-drvfs"), "")
 })
 
@@ -136,6 +138,7 @@ test("turing-worker.cjs writes JSON payload to TURING_OUT_FILE without stdout pi
     const outFile = join(root, "out.json")
     const fakeSdk = join(root, "sdk")
     mkdirSync(fakeSdk, { recursive: true })
+    writeFileSync(join(fakeSdk, "package.json"), '{"type":"commonjs"}')
     writeFileSync(
       join(fakeSdk, "index.js"),
       "module.exports = { isSupported: () => true, configure: () => {}, fetchDeviceToken: async () => 'v3:' + 'B'.repeat(1100) };\n",
@@ -183,6 +186,46 @@ test("parseWorkerClose accepts complete TURING_OUT_FILE v3 token even on post-fl
     outFileContent: JSON.stringify({ ok: true, token: "short" }),
   })
   assert.equal(failMalformed.ok, false)
+})
+
+test("Wine file handoff rejects output above 128 KiB with the stdout size error", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "wb-wine-output-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const limit = 128 * 1024
+  const overhead = Buffer.byteLength(JSON.stringify({ ok: true, token: "v3:", ms: 1 }) + "\n")
+  const cases = [
+    { name: "exact limit", size: limit, hold: false, error: null },
+    { name: "oversized output, worker exits", size: limit + 1, hold: false, error: "worker-output-too-large" },
+    { name: "oversized output, worker waits", size: limit + 1, hold: true, error: "worker-output-too-large" },
+    { name: "empty output", size: 0, hold: false, error: "bad-json-exit-0" },
+    { name: "missing output", size: null, hold: false, error: "bad-json-exit-0" },
+  ]
+  for (const { name, size, hold, error } of cases) {
+    await t.test(name, async () => {
+      const writer = join(root, "writer.cjs")
+      writeFileSync(writer, `
+        const fs = require("node:fs")
+        const output = process.env.TURING_OUT_FILE.slice(2).replaceAll(String.fromCharCode(92), "/")
+        const size = ${size}
+        if (size !== null) {
+          const token = "v3:" + "Z".repeat(Math.max(0, size - ${overhead}))
+          const content = size > 0 ? JSON.stringify({ ok: true, token, ms: 1 }) + "\\n" : ""
+          fs.writeFileSync(output + ".tmp", content)
+          fs.renameSync(output + ".tmp", output)
+        }
+        if (${hold}) setTimeout(() => {}, 10_000)
+      `)
+      const result = await _test.spawnWorkerOnce({
+        mode: "wine",
+        wineBin: process.execPath,
+        nodeExe: writer,
+        winePrefix: root,
+        sdkDirWin: root,
+      })
+      assert.equal(result.err, error)
+      assert.equal(result.tok.length, error ? 0 : limit - overhead + 3)
+    })
+  }
 })
 
 test("Windows SDK discovery accepts build/Release/turing_sdk.node and a root-level addon", () => {
@@ -263,4 +306,236 @@ test("the native Windows worker receives only its selected SDK and required envi
   for (const key of ["WORKBUDDY_APP_PATH", "WORKBUDDY_SDK_PATH", "NODE_OPTIONS", "NODE_PATH", "npm_lifecycle_event"]) {
     assert.equal(Object.hasOwn(env, key), false)
   }
+})
+
+test("WORKBUDDY_DEVICE_TOKEN_FILE accepts 30 KiB v3 tokens and rejects payloads above 64 KiB", () => {
+  const root = mkdtempSync(join(tmpdir(), "wb-token-64k-"))
+  try {
+    const tok30k = "v3:" + "D".repeat(30 * 1024)
+    const bare30k = join(root, "bare-30k.txt")
+    writeFileSync(bare30k, tok30k + "\n")
+    assert.deepEqual(_test.readTokenFile(bare30k), { token: tok30k, error: null })
+
+    const json30k = join(root, "json-30k.json")
+    writeFileSync(json30k, JSON.stringify({ token: tok30k }))
+    assert.deepEqual(_test.readTokenFile(json30k), { token: tok30k, error: null })
+
+    const limit = 64 * 1024
+    const exact = "v3:" + "E".repeat(limit - 3)
+    const boundary = join(root, "boundary.txt")
+    writeFileSync(boundary, exact)
+    assert.deepEqual(_test.readTokenFile(boundary), { token: exact, error: null })
+    writeFileSync(boundary, exact + "\n")
+    assert.deepEqual(_test.readTokenFile(boundary), { token: "", error: "token-file-invalid-size" })
+    writeFileSync(boundary, JSON.stringify({ token: tok30k + "\r\ninvalid" }))
+    assert.deepEqual(_test.readTokenFile(boundary), { token: "", error: "token-file-malformed" })
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("domestic OAuth sign-in and refresh calls attach X-Device-Token while workbuddy-ai stays exempt", async () => {
+  const { _internal } = await import("../index.mjs")
+  const prevFile = process.env.WORKBUDDY_DEVICE_TOKEN_FILE
+  const prevFetch = globalThis.fetch
+  const root = mkdtempSync(join(tmpdir(), "wb-auth-turing-"))
+  const seen = []
+  try {
+    _test.resetCache()
+    const fakeTok = "v3:" + "F".repeat(32 * 1024)
+    const tokPath = join(root, "token.txt")
+    writeFileSync(tokPath, fakeTok)
+    process.env.WORKBUDDY_DEVICE_TOKEN_FILE = tokPath
+
+    let pending = true
+    let enterpriseId
+    globalThis.fetch = async (url, init = {}) => {
+      const h = new Headers(init.headers)
+      seen.push({ url: String(url), deviceToken: h.get("X-Device-Token"), enterpriseId: h.get("X-Enterprise-Id"), redirect: init.redirect })
+      if (String(url).includes("/v2/plugin/auth/state")) {
+        writeFileSync(tokPath, "invalid after the first read")
+        return new Response(JSON.stringify({ code: 0, data: { state: "st-1", authUrl: "https://www.workbuddy.cn/login" } }), { status: 200 })
+      }
+      if (String(url).includes("/v2/plugin/auth/token/refresh")) {
+        return new Response(JSON.stringify({ code: 0, data: { accessToken: "at-new", refreshToken: "rt-new", expiresIn: 3600 } }), { status: 200 })
+      }
+      if (String(url).includes("/v2/plugin/auth/token")) {
+        if (pending) {
+          pending = false
+          return Response.json({ code: 11217 })
+        }
+        return new Response(JSON.stringify({ code: 0, data: { accessToken: "at-1", refreshToken: "rt-1", domain: "www.workbuddy.cn", enterpriseId } }), { status: 200 })
+      }
+      if (String(url).includes("/v2/plugin/login/account")) {
+        return new Response(JSON.stringify({ code: 0, data: { uid: "u-1", nickname: "alice", type: "personal", enterpriseId, enterpriseName: "Test team" } }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ code: 0, data: {} }), { status: 200 })
+    }
+
+    // Domestic OAuth sign-in flow (/auth/state, /auth/token, /login/account)
+    const flowCn = await _internal.browserSignIn(_internal.SITES.workbuddy)
+    const resCn = await flowCn.callback()
+    assert.equal(resCn.type, "success")
+
+    // Domestic refresh flow (/auth/token/refresh)
+    const refreshedCn = await _internal.spend(
+      _internal.SITES.workbuddy,
+      { access: "at-1", refresh: "rt-1", uid: "u-1", domain: "www.workbuddy.cn" },
+      async () => {},
+      "test-cn-refresh-key",
+    )
+    assert.equal(refreshedCn.access, "at-new")
+
+    const cnCalls = seen.filter((x) => x.url.includes("copilot.tencent.com"))
+    assert.equal(cnCalls.length, 5)
+    for (const c of cnCalls) {
+      assert.equal(c.deviceToken, fakeTok, `expected X-Device-Token on ${c.url}`)
+      assert.equal(c.redirect, "error")
+    }
+
+    // International workbuddy-ai must remain untouched on both sign-in and refresh
+    const beforeAi = seen.length
+    const flowAi = await _internal.browserSignIn(_internal.SITES["workbuddy-ai"])
+    const resAi = await flowAi.callback()
+    assert.equal(resAi.type, "success")
+    await _internal.spend(
+      _internal.SITES["workbuddy-ai"],
+      { access: "at-ai", refresh: "rt-ai", uid: "u-2", domain: "www.workbuddy.ai" },
+      async () => {},
+      "test-ai-refresh-key",
+    )
+    const aiCalls = seen.slice(beforeAi)
+    assert.equal(aiCalls.length, 4)
+    for (const c of aiCalls) {
+      assert.equal(c.deviceToken, null, `workbuddy-ai must not send X-Device-Token on ${c.url}`)
+      assert.equal(c.redirect, undefined)
+    }
+
+    for (const account of [
+      { domain: "team.sso.copilot.tencent.com" },
+      { domain: "tencent.sso.copilot.tencent.com" },
+      { domain: "www.workbuddy.cn", source: "key" },
+      { domain: "www.workbuddy.cn", enterpriseId: "org-public" },
+      { enterpriseId: "org-default" },
+    ]) {
+      const key = account.enterpriseId ?? account.domain
+      await _internal.spend(_internal.SITES.workbuddy, { ...account, refresh: "dummy" }, undefined, key)
+      assert.equal(seen.at(-1).deviceToken !== null, false, `unexpected device token for ${key}`)
+      assert.equal(seen.at(-1).enterpriseId, account.enterpriseId ?? null)
+      assert.equal(seen.at(-1).redirect, undefined)
+    }
+
+    await _internal.call(_internal.SITES.workbuddy, "GET", "/v2/plugin/login/account", { "x-EnTeRpRiSe-Id": "org-header" })
+    assert.equal(seen.at(-1).deviceToken !== null, false)
+    assert.equal(seen.at(-1).enterpriseId, "org-header")
+    assert.equal(seen.at(-1).redirect, undefined)
+
+    enterpriseId = "org-at-sign-in"
+    const beforeEnterprise = seen.length
+    const enterpriseFlow = await _internal.browserSignIn(_internal.SITES.workbuddy)
+    const signedIn = await enterpriseFlow.callback()
+    assert.equal(signedIn.enterpriseId, enterpriseId)
+    const enterpriseCalls = seen.slice(beforeEnterprise)
+    assert.deepEqual(enterpriseCalls.map(call => new URL(call.url).pathname), [
+      "/v2/plugin/auth/state", "/v2/plugin/auth/token", "/v2/plugin/login/account",
+    ])
+    assert.deepEqual(enterpriseCalls.map(call => call.deviceToken !== null), [true, true, false])
+    assert.deepEqual(enterpriseCalls.map(call => call.redirect), ["error", "error", undefined])
+  } finally {
+    globalThis.fetch = prevFetch
+    _test.resetCache()
+    if (prevFile === undefined) delete process.env.WORKBUDDY_DEVICE_TOKEN_FILE
+    else process.env.WORKBUDDY_DEVICE_TOKEN_FILE = prevFile
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("OAuth without a local SDK sends the original request, and pre-abort skips acquisition", async (t) => {
+  const { _internal: { call, SITES } } = await import("../index.mjs")
+  const root = mkdtempSync(join(tmpdir(), "wb-no-sdk-"))
+  const sdkDir = process.env.WORKBUDDY_TURING_SDK_DIR
+  const tokenFile = process.env.WORKBUDDY_DEVICE_TOKEN_FILE
+  delete process.env.WORKBUDDY_DEVICE_TOKEN_FILE
+  process.env.WORKBUDDY_TURING_SDK_DIR = root
+  _test.resetCache()
+  t.after(() => {
+    _test.resetCache()
+    if (sdkDir === undefined) delete process.env.WORKBUDDY_TURING_SDK_DIR
+    else process.env.WORKBUDDY_TURING_SDK_DIR = sdkDir
+    if (tokenFile !== undefined) process.env.WORKBUDDY_DEVICE_TOKEN_FILE = tokenFile
+    rmSync(root, { recursive: true, force: true })
+  })
+  const fetchMock = t.mock.method(globalThis, "fetch", async () => Response.json({ data: { ready: true } }))
+  const path = "/v2/plugin/auth/state"
+  const stop = new Error("sign-in cancelled")
+  await assert.rejects(call(SITES.workbuddy, "POST", path, {}, {}, AbortSignal.abort(stop)), stop)
+  assert.equal(getTuringStatus().lastError, null)
+  assert.equal(fetchMock.mock.callCount(), 0)
+  assert.deepEqual(await call(SITES.workbuddy, "POST", path, { "X-Machine-ID": "original" }, {}), { ready: true })
+  assert.equal(getTuringStatus().lastError, "sdk-missing")
+  const [, request] = fetchMock.mock.calls[0].arguments
+  const sent = new Headers(request.headers)
+  assert.equal(sent.get("X-Machine-ID"), "original")
+  assert.equal(sent.has("X-Device-Token"), false)
+  assert.equal(request.redirect, undefined)
+})
+
+test("OAuth cancellation detaches one waiter from the shared worker and stdout rejects excess bytes", async (t) => {
+  const { _internal: { call, SITES } } = await import("../index.mjs")
+  const root = mkdtempSync(join(tmpdir(), "wb-auth-worker-"))
+  const changes = {
+    WORKBUDDY_TURING_SDK_DIR: root,
+    WORKBUDDY_NODE_BIN: process.execPath,
+    WORKBUDDY_DEVICE_TOKEN_FILE: undefined,
+  }
+  const original = Object.fromEntries(Object.keys(changes).map(key => [key, process.env[key]]))
+  for (const [key, value] of Object.entries(changes)) {
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+  _test.resetCache()
+  t.after(() => {
+    _test.resetCache()
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    rmSync(root, { recursive: true, force: true })
+  })
+  const release = join(root, "build", "Release")
+  mkdirSync(release, { recursive: true })
+  writeFileSync(join(release, "turing_sdk.node"), "test fixture")
+  writeFileSync(join(root, "package.json"), '{"type":"commonjs"}')
+  const fakeToken = "v3:" + "G".repeat(30 * 1024)
+  const runs = join(root, "runs")
+  writeFileSync(join(root, "index.js"), `
+    const fs = require('node:fs')
+    module.exports.fetchDeviceToken = async () => {
+      fs.appendFileSync(${JSON.stringify(runs)}, ${JSON.stringify("started\n")})
+      await new Promise(resolve => setTimeout(resolve, 150))
+      return ${JSON.stringify(fakeToken)}
+    }
+  `)
+
+  const fetchMock = t.mock.method(globalThis, "fetch", async () => Response.json({ data: {} }))
+  const path = "/v2/plugin/auth/token"
+  const cancel = new AbortController()
+  const stopped = call(SITES.workbuddy, "GET", path, {}, undefined, cancel.signal)
+  const live = call(SITES.workbuddy, "GET", path)
+  const rejected = assert.rejects(stopped, { name: "AbortError" })
+  cancel.abort()
+  await rejected
+  assert.equal(fetchMock.mock.callCount(), 0)
+  await live
+  await call(SITES.workbuddy, "GET", path)
+  assert.equal(readFileSync(runs, "utf8"), "started\n")
+  for (const record of fetchMock.mock.calls) {
+    assert.equal(new Headers(record.arguments[1].headers).get("X-Device-Token"), fakeToken)
+  }
+
+  _test.resetCache()
+  writeFileSync(join(root, "index.js"), `module.exports.fetchDeviceToken = () => 'v3:' + 'G'.repeat(${128 * 1024})`)
+  await call(SITES.workbuddy, "GET", path)
+  assert.equal(getTuringStatus().lastError, "worker-output-too-large")
+  assert.equal(new Headers(fetchMock.mock.calls.at(-1).arguments[1].headers).has("X-Device-Token"), false)
 })
