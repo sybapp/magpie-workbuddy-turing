@@ -1,11 +1,14 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Security Vulnerability (Private Advisory)
-    url: https://github.com/wscffaa/magpie-workbuddy-turing/security/advisories/new
-    about: Report credential, token-handling, or security vulnerabilities privately
+  - name: Security policy
+    url: https://github.com/wscffaa/magpie-workbuddy-turing/blob/main/SECURITY.md
+    about: Keep vulnerability details private and check reporting options first
+  - name: Report harassment or abuse
+    url: https://github.com/wscffaa/magpie-workbuddy-turing/blob/main/CODE_OF_CONDUCT.md
+    about: Find GitHub moderation and support options
   - name: FAQ & Troubleshooting
     url: https://github.com/wscffaa/magpie-workbuddy-turing#faq
     about: Check common 12153 refresh-token pitfalls, environment variables, and rollback commands
   - name: Upstream WorkBuddy Plugin (@magpie-community/plugins)
     url: https://github.com/magpie-community/plugins/issues
-    about: For general WorkBuddy provider features unrelated to the macOS Turing Shield shim
+    about: For non-sensitive feature requests about the upstream provider

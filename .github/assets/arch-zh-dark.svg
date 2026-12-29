@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" lang="zh-CN" viewBox="0 0 552 546" width="552" height="546" role="img" aria-labelledby="title desc">
+  <title id="title">WorkBuddy Turing 平台与持续集成检查</title>
+  <desc id="desc">Magpie 和 OpenCode 可在 macOS、Linux 或 WSL2 上使用此插件。Windows x64 为实验性支持。持续集成在 Ubuntu 和 Windows 上运行测试，在 macOS 和 Windows 上编译原生组件。</desc>
+  <rect width="552" height="546" rx="24" fill="#0d1726"/>
+  <g font-family="Arial, PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="23" fill="#e8f2ff">
+    <path d="M48 54V300q0 16 16 16h20M48 200h36M48 258h36" fill="none" stroke="#7abed4" stroke-width="4"/>
+    <path d="M28 38l20-12 20 12v24L48 74 28 62Z" fill="#66e6ce"/>
+    <path d="M36 44l12 7 12-7M48 51v13" fill="none" stroke="#192d43" stroke-width="4" stroke-linecap="round"/>
+    <text x="88" y="59" font-size="28" font-weight="700">Magpie / OpenCode</text>
+    <rect x="18" y="94" width="516" height="64" rx="14" fill="#154660"/>
+    <path d="M38 122h20M48 112v20M38 140h20" fill="none" stroke="#93fbe7" stroke-linecap="round" stroke-width="4"/>
+    <text x="88" y="135" fill="#ffffff" font-size="26" font-weight="700">WorkBuddy Turing</text>
+    <text x="512" y="134" fill="#bcfff2" text-anchor="end">插件</text>
+    <g fill="#192d43">
+      <rect x="76" y="175" width="458" height="50" rx="12"/>
+      <rect x="76" y="233" width="458" height="50" rx="12"/>
+      <rect x="76" y="291" width="458" height="50" rx="12"/>
+    </g>
+    <g font-weight="700">
+      <text x="94" y="208">macOS</text>
+      <text x="94" y="266">Linux</text>
+      <text x="94" y="324">Windows x64</text>
+    </g>
+    <g text-anchor="end">
+      <text x="514" y="208">arm64 · x86_64</text>
+      <text x="514" y="266">x86_64 · WSL2</text>
+      <text x="514" y="324" fill="#ffbe76" font-weight="700">实验性支持</text>
+    </g>
+    <path d="M24 367h504" stroke="#7abed4" stroke-width="2"/>
+    <path d="M29 404l9 9 18-20" fill="none" stroke="#66e6ce" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="76" y="414" font-size="26" font-weight="700" fill="#66e6ce">持续集成检查</text>
+    <text x="28" y="463">Node.js 22 测试</text>
+    <text x="28" y="511">原生组件编译</text>
+    <g text-anchor="end" font-weight="700">
+      <text x="524" y="463">Ubuntu · Windows</text>
+      <text x="524" y="511">macOS · Windows</text>
+    </g>
+  </g>
+</svg>

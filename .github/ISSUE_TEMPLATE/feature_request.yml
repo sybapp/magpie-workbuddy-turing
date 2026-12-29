@@ -3,6 +3,10 @@ description: Propose an improvement or upstream compatibility update
 title: "[feat]: "
 labels: ["enhancement"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        This form is public. Omit private details. For vulnerabilities, follow the [security policy](https://github.com/wscffaa/magpie-workbuddy-turing/blob/main/SECURITY.md). For abuse, see the [Code of Conduct](https://github.com/wscffaa/magpie-workbuddy-turing/blob/main/CODE_OF_CONDUCT.md).
   - type: textarea
     id: problem
     attributes:

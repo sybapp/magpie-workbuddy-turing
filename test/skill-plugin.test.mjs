@@ -128,6 +128,20 @@ test("npm archive contains every relative runtime dependency and no native binar
   const [archive] = JSON.parse(output)
   const paths = archive.files.map(file => file.path)
   const files = new Set(paths)
+  // Including diagrams makes npm traverse .github/assets. A bare icon.svg
+  // pattern can pick up its duplicate there as well as the root icon.
+  assert.ok(files.has("icon.svg"))
+  assert.ok(!files.has(".github/assets/icon.svg"), "unexpected duplicate icon in npm archive")
+  const documents = [
+    "LICENSE", "THIRD_PARTY_NOTICES.md", "SECURITY.md", "CODE_OF_CONDUCT.md",
+    "CONTRIBUTING.md", "README.md", "README.zh.md",
+  ]
+  for (const file of documents) assert.ok(files.has(file), `missing document ${file} from npm archive`)
+  for (const readme of ["README.md", "README.zh.md"]) {
+    for (const [, diagram] of read(readme).matchAll(/srcset="(\.github\/assets\/arch-[^"]+\.svg)"/g)) {
+      assert.ok(files.has(diagram), `missing diagram ${diagram} from npm archive`)
+    }
+  }
   const runtimeEntries = ["index.mjs", "opencode.mjs", "opencode2.mjs", "turing-token.mjs", "turing-worker.cjs", "windows-client.mjs"]
   for (const file of runtimeEntries) assert.ok(files.has(file), `missing runtime entry ${file}`)
   assert.deepEqual(paths.filter(file => /\.(node|dll|dylib|exe)$/i.test(file)), [])

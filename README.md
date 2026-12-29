@@ -8,7 +8,7 @@
   <p><strong>Fixes post-Dec 25 WorkBuddy CN <code>401</code> / <code>12153</code> sign-in drops in Magpie on macOS and Linux (<code>x86_64</code> / WSL2) by minting real <code>X-Device-Token</code> headers through the official Turing Shield SDK.</strong></p>
 
   <p>
-    <a href="https://github.com/wscffaa/magpie-workbuddy-turing/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/wscffaa/magpie-workbuddy-turing/ci.yml?style=flat-square&label=CI" alt="CI status" /></a>
+    <a href="https://github.com/wscffaa/magpie-workbuddy-turing/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush"><img src="https://img.shields.io/github/actions/workflow/status/wscffaa/magpie-workbuddy-turing/ci.yml?branch=main&amp;event=push&amp;style=flat-square&amp;label=CI%20%28main%29" alt="CI status for pushes to main" /></a>
     <a href="https://github.com/wscffaa/magpie-workbuddy-turing/releases"><img src="https://img.shields.io/github/v/release/wscffaa/magpie-workbuddy-turing?style=flat-square&color=2563eb" alt="Latest release" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/wscffaa/magpie-workbuddy-turing?style=flat-square&color=0f766e" alt="License" /></a>
     <img src="https://img.shields.io/badge/macOS-arm64%20%7C%20x86__64-111827?style=flat-square" alt="macOS supported" />
@@ -97,17 +97,17 @@ The device-token hook also covers fresh OAuth sign-in and refresh at the domesti
 | **Strict served-model guard** | Checks the upstream response `model` before relaying chunks; by default (`allow_free_alias` off), any `served != requested` mismatch cancels the stream and returns `503 model_swapped` (`X-Magpie-Sign-In: kept`) so Magpie fails over cleanly |
 | **No binary redistribution** | Ships source only (CI blocks `.node` files). macOS, Windows and WSL2 use an installed SDK. Standalone Linux downloads and verifies the SDK locally |
 
-## How It Works
+## Platforms and CI coverage
 
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/arch-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset=".github/assets/arch-light.svg" />
-    <img src=".github/assets/arch-light.svg" alt="Request flow: Magpie plugin calls an isolated subprocess linked to the official Turing Shield SDK" width="100%" />
+    <img src=".github/assets/arch-light.svg" alt="WorkBuddy Turing for Magpie and OpenCode on macOS, Linux, WSL2 and experimental Windows x64. Ubuntu and Windows run Node.js 22 tests. macOS and Windows build native components." width="552" />
   </picture>
 </div>
 
-On Linux, WSL2 invokes the official Windows SDK on the host. Standalone `x86_64` runs the verified SDK via Wine, and `arm64` or containers can read a mounted device-token file from an authorized producer.
+The badge tracks [pushes to main](https://github.com/wscffaa/magpie-workbuddy-turing/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush). Windows x64 remains [experimental](https://github.com/wscffaa/magpie-workbuddy-turing/issues/13). Hosted checks do not establish compatibility with a Windows 11 machine, Windows PowerShell 5.1 or a live desktop app.
 
 ## Quick Start
 

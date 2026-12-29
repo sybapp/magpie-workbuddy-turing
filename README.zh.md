@@ -8,7 +8,7 @@
   <p><strong>在 macOS 与 Linux（x86_64 / WSL2）上调用官方图灵盾模块补齐 <code>X-Device-Token</code>，解决 12 月 25 日后 Magpie 国内版 WorkBuddy 频繁报 401 / 12153 掉登录的问题。</strong></p>
 
   <p>
-    <a href="https://github.com/wscffaa/magpie-workbuddy-turing/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/wscffaa/magpie-workbuddy-turing/ci.yml?style=flat-square&label=CI" alt="CI status" /></a>
+    <a href="https://github.com/wscffaa/magpie-workbuddy-turing/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush"><img src="https://img.shields.io/github/actions/workflow/status/wscffaa/magpie-workbuddy-turing/ci.yml?branch=main&amp;event=push&amp;style=flat-square&amp;label=CI%20%28main%29" alt="main 分支推送后的 CI 状态" /></a>
     <a href="https://github.com/wscffaa/magpie-workbuddy-turing/releases"><img src="https://img.shields.io/github/v/release/wscffaa/magpie-workbuddy-turing?style=flat-square&color=2563eb" alt="Latest release" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/wscffaa/magpie-workbuddy-turing?style=flat-square&color=0f766e" alt="License" /></a>
     <img src="https://img.shields.io/badge/macOS-arm64%20%7C%20x86__64-111827?style=flat-square" alt="macOS supported" />
@@ -97,17 +97,17 @@
 | **响应模型一致性检查** | 默认核对上游返回的 `model` 字段；只要与请求的模型名不一致（含未开启别名开关时的 `-free` 后缀），立即中断流并返回 `503 model_swapped` 让 Magpie 切下一个号或路由池，不把换过模型的回复传给客户端 |
 | **不分发闭源二进制** | 仓库只放源码（CI 拦截 `.node` 文件入库）。macOS 和 Windows 复用本机 SDK，WSL2 复用宿主机 SDK，独立 Linux 在本机下载并校验 SDK |
 
-## 工作原理
+## 平台与验证范围
 
 <div align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/arch-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset=".github/assets/arch-light.svg" />
-    <img src=".github/assets/arch-light.svg" alt="调用流程：Magpie 插件通过独立子进程调用本机官方图灵盾 SDK 签发 X-Device-Token" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/arch-zh-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/arch-zh-light.svg" />
+    <img src=".github/assets/arch-zh-light.svg" alt="Magpie 与 OpenCode 的 WorkBuddy Turing 插件适用于 macOS、Linux 和 WSL2，Windows x64 为实验性支持。Ubuntu 和 Windows 运行 Node.js 22 测试，macOS 和 Windows 编译原生组件。" width="552" />
   </picture>
 </div>
 
-在 Linux 上，WSL2 直接调用宿主机的 Windows SDK，纯 `x86_64` 通过 Wine 调用校验过的 SDK，`arm64` 或容器可以挂载由授权服务提供的设备令牌文件。
+徽章显示 [main 分支推送后的 CI 结果](https://github.com/wscffaa/magpie-workbuddy-turing/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush)。Windows x64 仍属[实验性支持](https://github.com/wscffaa/magpie-workbuddy-turing/issues/13)。托管运行器上的检查无法确认 Windows 11 真机、Windows PowerShell 5.1 或桌面应用的兼容性。
 
 ## 快速安装
 

@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Please do **not** paste tokens, cookies, phone numbers, email addresses, or `logins.json` contents.
+        This form is public. Use only synthetic examples. For vulnerabilities, follow the [security policy](https://github.com/wscffaa/magpie-workbuddy-turing/blob/main/SECURITY.md). For abuse, see the [Code of Conduct](https://github.com/wscffaa/magpie-workbuddy-turing/blob/main/CODE_OF_CONDUCT.md).
   - type: input
     id: env
     attributes:
@@ -27,6 +27,5 @@ body:
   - type: textarea
     id: output
     attributes:
-      label: Redacted logs or self-test output
-      description: Output of `node test/test-turing.mjs` or relevant error lines (redacted).
-      render: text
+      label: Expected and observed results
+      description: Summarize the difference without raw logs, private paths or account data.

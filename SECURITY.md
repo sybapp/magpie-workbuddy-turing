@@ -1,20 +1,15 @@
-# Security Policy
+# Security policy
 
-## Reporting a Vulnerability
+## Reporting a vulnerability
 
-Please **do not** open a public GitHub Issue for security vulnerabilities, credential leaks, or token-handling flaws.
+Keep security details out of public issues, pull requests, discussions and upstream bug trackers.
 
-Use **GitHub Private Vulnerability Reporting** (`Security` tab -> `Report a vulnerability`) on this repository.
+1. Open this repository’s [Security page](https://github.com/wscffaa/magpie-workbuddy-turing/security). If **Report a vulnerability** is available, use that private form.
+2. If the option is missing, check [GitHub’s reporting instructions](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/report-privately). If you still need a contact, request a private reporting channel in a public feature request. Include **only** the request for a channel. Keep the report private until a channel is confirmed.
+3. In the private report, include the affected release or commit, operating system, impact and a minimal example using synthetic data. Omit personal information, account data, local paths and raw logs.
 
-- **Initial acknowledgment target:** within 72 hours.
-- **Triage & fix target:** best effort based on severity (critical issues prioritized).
-- Please include only redacted logs — never submit access tokens, refresh tokens, cookies, `X-Device-Token` values, phone numbers, or email addresses.
+## Scope and response
 
-## Supported Versions
+Identify the affected version even if it is older than the [latest release](https://github.com/wscffaa/magpie-workbuddy-turing/releases/latest). This project publishes no guaranteed response time, fix date or backport schedule.
 
-Only the latest tagged release on `main` (`0.2.92-turing.x`) receives security fixes.
-
-## Scope Notes
-
-- General authentication/provider issues unrelated to the macOS Turing Shield shim should be reported to [`magpie-community/plugins`](https://github.com/magpie-community/plugins/issues).
-- Code of Conduct reports are handled separately; see [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+For an upstream vulnerability, follow the upstream project’s security policy. For harassment or abuse, follow the [Code of Conduct](CODE_OF_CONDUCT.md). For ordinary bugs, see [Contributing](CONTRIBUTING.md).
