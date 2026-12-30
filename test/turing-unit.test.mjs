@@ -1,11 +1,11 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, mkdirSync, realpathSync, readFileSync, writeFileSync, rmSync } from "node:fs"
+import { lstatSync, mkdtempSync, mkdirSync, realpathSync, readFileSync, symlinkSync, writeFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { attachTuringToken, getTuringToken, getTuringStatus, _test } from "../turing-token.mjs"
+import { attachTuringToken, getTuringToken, getTuringStatus, TuringTokenUnavailableError, _test } from "../turing-token.mjs"
 import sdk from "../shim/sdk.cjs"
 import { windowsWorkerEnv } from "../windows-client.mjs"
 
@@ -13,6 +13,18 @@ process.env.NODE_ENV = "test"
 
 const WORKER_PATH = fileURLToPath(new URL("../turing-worker.cjs", import.meta.url))
 const realpath = realpathSync.native || realpathSync
+
+function setTestEnv(t, values) {
+  for (const [name, value] of Object.entries(values)) {
+    const old = process.env[name]
+    if (value === undefined) delete process.env[name]
+    else process.env[name] = value
+    t.after(() => {
+      if (old === undefined) delete process.env[name]
+      else process.env[name] = old
+    })
+  }
+}
 
 test("international site (workbuddy-ai) is strictly exempt from token attachment", async () => {
   const headers = new Headers({ "X-Machine-ID": "keep-me", "X-Session-ID": "keep-session" })
@@ -228,6 +240,50 @@ test("Wine file handoff rejects output above 128 KiB with the stdout size error"
   }
 })
 
+test("Wine runner fails closed with a redacted error when the temp parent is missing", async t => {
+  const { _internal: { call, SITES } } = await import("../index.mjs")
+  const root = mkdtempSync(join(tmpdir(), "wb-wine-tmp-"))
+  const parent = join(root, "missing-private-temp")
+  const sdkDirLinux = join(root, "sdk")
+  const release = join(sdkDirLinux, "build", "Release")
+  mkdirSync(release, { recursive: true })
+  writeFileSync(join(release, "turing_sdk.node"), "fixture marker")
+  writeFileSync(join(root, "runner.json"), JSON.stringify({ mode: "wine", wineBin: process.execPath, nodeExe: process.execPath, sdkDirLinux }))
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")
+  Object.defineProperty(process, "platform", { value: "linux" })
+  setTestEnv(t, {
+    WORKBUDDY_TURING_SHIM_DIR: root,
+    WORKBUDDY_TURING_SDK_DIR: "",
+    WORKBUDDY_DEVICE_TOKEN_FILE: "",
+    MAGPIE_WORKBUDDY_DEVICE_TOKEN: "1",
+    MAGPIE_WORKBUDDY_FAIL_OPEN: "0",
+    TMPDIR: parent,
+    TMP: parent,
+    TEMP: parent,
+  })
+  _test.resetCache()
+  t.after(() => {
+    Object.defineProperty(process, "platform", platform)
+    _test.resetCache()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const outbound = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected outbound fetch") })
+  const route = "/v2/plugin/auth/state"
+  assert.equal(getTuringStatus().mode, "wine")
+  const stop = new Error("cancel before acquisition")
+  await assert.rejects(call(SITES.workbuddy, "POST", route, {}, {}, AbortSignal.abort(stop)), stop)
+  assert.equal(getTuringStatus().lastError, null)
+  await assert.rejects(call(SITES.workbuddy, "POST", route), error => {
+    assert.ok(error instanceof TuringTokenUnavailableError)
+    assert.equal(error.status, 503)
+    assert.equal(error.reason, "wine-tempdir-failed")
+    assert.equal(error.message.includes(parent), false)
+    return true
+  })
+  assert.equal(getTuringStatus().lastError, "wine-tempdir-failed")
+  assert.equal(outbound.mock.callCount(), 0)
+})
+
 test("Windows SDK discovery accepts build/Release/turing_sdk.node and a root-level addon", () => {
   const root = mkdtempSync(join(tmpdir(), "wb-turing-native-"))
   try {
@@ -275,8 +331,11 @@ test("explicit WORKBUDDY_TURING_SDK_DIR with a native addon resolves", () => {
     delete process.env.WORKBUDDY_DEVICE_TOKEN_FILE
     mkdirSync(join(root, "build", "Release"), { recursive: true })
     writeFileSync(join(root, "build", "Release", "turing_sdk.node"), "stub")
+    writeFileSync(join(root, "build", "Release", "turing-sdk-variant.json"), '{"variant":"domestic"}')
+    writeFileSync(join(root, "index.js"), "module.exports = {}")
     process.env.WORKBUDDY_TURING_SDK_DIR = root
-    assert.equal(_test.resolveSdkDir(), root)
+    assert.equal(realpath(_test.resolveSdkDir()), realpath(root))
+    assert.equal(getTuringStatus({ checkOnDisk: true }).readyOnDisk, true)
   } finally {
     if (prevFile !== undefined) process.env.WORKBUDDY_DEVICE_TOKEN_FILE = prevFile
     if (prev === undefined) delete process.env.WORKBUDDY_TURING_SDK_DIR
@@ -450,19 +509,17 @@ test("domestic OAuth sign-in and refresh calls attach X-Device-Token while workb
   }
 })
 
-test("OAuth without a local SDK sends the original request, and pre-abort skips acquisition", async (t) => {
+test("OAuth without a device token fails closed by default, with explicit opt-outs", async (t) => {
   const { _internal: { call, SITES } } = await import("../index.mjs")
   const root = mkdtempSync(join(tmpdir(), "wb-no-sdk-"))
-  const sdkDir = process.env.WORKBUDDY_TURING_SDK_DIR
-  const tokenFile = process.env.WORKBUDDY_DEVICE_TOKEN_FILE
-  delete process.env.WORKBUDDY_DEVICE_TOKEN_FILE
-  process.env.WORKBUDDY_TURING_SDK_DIR = root
+  setTestEnv(t, {
+    WORKBUDDY_DEVICE_TOKEN_FILE: join(root, "missing"),
+    MAGPIE_WORKBUDDY_DEVICE_TOKEN: "1",
+    MAGPIE_WORKBUDDY_FAIL_OPEN: "0",
+  })
   _test.resetCache()
   t.after(() => {
     _test.resetCache()
-    if (sdkDir === undefined) delete process.env.WORKBUDDY_TURING_SDK_DIR
-    else process.env.WORKBUDDY_TURING_SDK_DIR = sdkDir
-    if (tokenFile !== undefined) process.env.WORKBUDDY_DEVICE_TOKEN_FILE = tokenFile
     rmSync(root, { recursive: true, force: true })
   })
   const fetchMock = t.mock.method(globalThis, "fetch", async () => Response.json({ data: { ready: true } }))
@@ -471,13 +528,191 @@ test("OAuth without a local SDK sends the original request, and pre-abort skips 
   await assert.rejects(call(SITES.workbuddy, "POST", path, {}, {}, AbortSignal.abort(stop)), stop)
   assert.equal(getTuringStatus().lastError, null)
   assert.equal(fetchMock.mock.callCount(), 0)
-  assert.deepEqual(await call(SITES.workbuddy, "POST", path, { "X-Machine-ID": "original" }, {}), { ready: true })
-  assert.equal(getTuringStatus().lastError, "sdk-missing")
-  const [, request] = fetchMock.mock.calls[0].arguments
-  const sent = new Headers(request.headers)
-  assert.equal(sent.get("X-Machine-ID"), "original")
-  assert.equal(sent.has("X-Device-Token"), false)
-  assert.equal(request.redirect, undefined)
+  await assert.rejects(call(SITES.workbuddy, "POST", path), error => {
+    assert.ok(error instanceof TuringTokenUnavailableError)
+    assert.equal(error.code, "turing_token_unavailable")
+    assert.equal(error.status, 503)
+    assert.equal(error.reason, "token-file-missing")
+    assert.match(error.message, /bash install\.sh.*npm run setup-shim.*install\.ps1.*npm run test:live/)
+    return true
+  })
+  assert.equal(fetchMock.mock.callCount(), 0)
+  process.env.MAGPIE_WORKBUDDY_FAIL_OPEN = "yes"
+  assert.deepEqual(await call(SITES.workbuddy, "POST", path, { "X-Machine-ID": "original" }), { ready: true })
+  process.env.MAGPIE_WORKBUDDY_FAIL_OPEN = "0"
+  process.env.MAGPIE_WORKBUDDY_DEVICE_TOKEN = "off"
+  assert.deepEqual(await call(SITES.workbuddy, "POST", path, { "X-Machine-ID": "original" }), { ready: true })
+  assert.equal(fetchMock.mock.callCount(), 2)
+  for (const { arguments: [, request] } of fetchMock.mock.calls) {
+    const sent = new Headers(request.headers)
+    assert.equal(sent.get("X-Machine-ID"), "original")
+    assert.equal(sent.has("X-Device-Token"), false)
+    assert.equal(request.redirect, undefined)
+  }
+})
+
+test("CN chat, speech, usage, models and refresh stop before fetch and keep the sign-in", async (t) => {
+  const { WorkBuddyAuthPlugin, _internal: { liveModels, refusedSignIn, SITES, signInGone } } = await import("../index.mjs")
+  const root = mkdtempSync(join(tmpdir(), "wb-guard-"))
+  const tokenFile = join(root, "device-token")
+  writeFileSync(tokenFile, "invalid-device-token-fixture")
+  setTestEnv(t, {
+    WORKBUDDY_DEVICE_TOKEN_FILE: tokenFile,
+    MAGPIE_WORKBUDDY_DEVICE_TOKEN: "1",
+    MAGPIE_WORKBUDDY_FAIL_OPEN: "0",
+  })
+  _test.resetCache()
+  t.after(() => {
+    _test.resetCache()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const outbound = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected outbound fetch") })
+  const save = t.mock.fn()
+  const plugin = await WorkBuddyAuthPlugin({ client: { auth: { set: save } } })
+  const account = { type: "oauth", access: "fixture-access", refresh: "fixture-refresh", uid: "fixture-uid", domain: "www.workbuddy.cn", expires: Date.now() + 3600_000 }
+  const readAuth = async () => account
+  const loader = await plugin.auth.loader(readAuth)
+  const errorShape = async (url, body) => {
+    const res = await loader.fetch(url, { method: "POST", body: JSON.stringify(body) })
+    assert.equal(res.status, 503)
+    assert.equal(res.headers.get("X-Magpie-Sign-In"), "kept")
+    const { error } = await res.json()
+    assert.equal(error.type, "turing_token_unavailable")
+    assert.equal(error.code, error.type)
+    assert.match(error.message, /token-file-malformed.*npm run setup-shim/)
+    assert.doesNotMatch(error.message, /invalid-device-token-fixture|fixture-refresh|fixture-uid/)
+  }
+  const chat = "https://www.workbuddy.cn/v2/chat/completions"
+  const body = { model: "deepseek-v4.1-flash", messages: [{ role: "user", content: "hello" }] }
+  await errorShape(chat, body)
+  await errorShape(chat, { ...body, reasoning_effort: "low" })
+  await errorShape("https://www.workbuddy.cn/v1/audio/speech", { input: "hello" })
+  assert.deepEqual(await plugin.auth.usage(readAuth), {
+    error: new TuringTokenUnavailableError("token-file-malformed").message, signIn: "kept",
+  })
+  await assert.rejects(liveModels(SITES.workbuddy, account), error => {
+    assert.ok(error instanceof TuringTokenUnavailableError)
+    assert.equal(signInGone(error), false)
+    return true
+  })
+  account.expires = Date.now() - 1
+  await errorShape(chat, body)
+  await assert.rejects(plugin.auth.refresh(account), { code: "turing_token_unavailable", status: 503 })
+  assert.equal(refusedSignIn(SITES.workbuddy, account), undefined)
+  assert.equal(outbound.mock.callCount(), 0)
+  assert.equal(save.mock.callCount(), 0)
+})
+
+test("caller tenant and enterprise headers cannot change a saved personal account's device-token scope", async t => {
+  const { WorkBuddyAuthPlugin, _internal: { SITES } } = await import("../index.mjs")
+  const root = mkdtempSync(join(tmpdir(), "wb-personal-scope-"))
+  const tokenFile = join(root, "token")
+  const token = "v3:" + "T".repeat(1100)
+  setTestEnv(t, { WORKBUDDY_DEVICE_TOKEN_FILE: tokenFile, MAGPIE_WORKBUDDY_DEVICE_TOKEN: "1", MAGPIE_WORKBUDDY_FAIL_OPEN: "0" })
+  t.after(() => {
+    _test.resetCache()
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  const account = { type: "oauth", source: "oauth", uid: "personal-fixture", domain: "www.workbuddy.cn",
+    access: "fixture-access", refresh: "fixture-refresh", expires: Date.now() + 3600_000 }
+  const plugin = await WorkBuddyAuthPlugin({ client: {} })
+  const loader = await plugin.auth.loader(async () => account)
+  const url = SITES.workbuddy.endpoint + "/v2/chat/completions"
+  const body = JSON.stringify({ model: "deepseek-v4.1-flash", reasoning_effort: "low", messages: [{ role: "user", content: "fixture" }] })
+  const init = { method: "POST", body }
+  const sends = [
+    () => loader.fetch(url, { ...init, headers: { "X-Tenant-ID": "fixture-stale-tenant" } }),
+    () => loader.fetch(new Request(url, { ...init, headers: { "X-Enterprise-ID": "fixture-stale-enterprise" } })),
+  ]
+
+  await t.test("missing device token returns 503 before either request is sent", async sub => {
+    _test.resetCache()
+    const outbound = sub.mock.method(globalThis, "fetch", async () => new Response("fixture reply", { status: 418 }))
+    for (const send of sends) {
+      const response = await send()
+      assert.equal(response.status, 503)
+      assert.equal(response.headers.get("x-magpie-sign-in"), "kept")
+      assert.equal((await response.json()).error.code, "turing_token_unavailable")
+    }
+    assert.equal(outbound.mock.callCount(), 0)
+  })
+
+  await t.test("valid device token is attached and both stale scope headers are stripped", async sub => {
+    writeFileSync(tokenFile, token)
+    _test.resetCache()
+    const outbound = sub.mock.method(globalThis, "fetch", async () => new Response("fixture reply", { status: 418 }))
+    for (const send of sends) assert.equal((await send()).status, 418)
+    assert.equal(outbound.mock.callCount(), sends.length)
+    for (const { arguments: [, request] } of outbound.mock.calls) {
+      const headers = new Headers(request.headers)
+      assert.equal(headers.get("x-device-token") === token, true)
+      assert.equal(headers.has("x-tenant-id"), false)
+      assert.equal(headers.has("x-enterprise-id"), false)
+    }
+  })
+})
+
+test("enterprise and iOA OAuth keep all five routes and never get the personal device header", async t => {
+  const { WorkBuddyAuthPlugin, _internal: { liveModels, SITES } } = await import("../index.mjs")
+  const root = mkdtempSync(join(tmpdir(), "wb-enterprise-isolation-"))
+  const tokenFile = join(root, "token")
+  const site = SITES.workbuddy
+  const chatPath = "/v2/chat/completions"
+  const speechPath = "/v1/audio/speech"
+  const usagePath = "/billing/meter/get-user-resource-summary"
+  const refreshPath = "/v2/plugin/auth/token/refresh"
+  const cases = [
+    { domain: "review-fixture.sso.codebuddy.cn", enterpriseId: "fixture-team", host: "review-fixture.sso.codebuddy.cn" },
+    { domain: "team.sso.copilot.tencent.com", host: "team.sso.copilot.tencent.com" },
+    { domain: "www.workbuddy.cn", enterpriseId: "fixture-team", host: "copilot.tencent.com" },
+    { domain: "tencent.sso.codebuddy.cn", host: "copilot.tencent.com" },
+    { domain: "tencent.sso.copilot.tencent.com", host: "copilot.tencent.com" },
+  ]
+  setTestEnv(t, { WORKBUDDY_DEVICE_TOKEN_FILE: tokenFile, MAGPIE_WORKBUDDY_DEVICE_TOKEN: "1", MAGPIE_WORKBUDDY_FAIL_OPEN: "0" })
+  t.after(() => {
+    _test.resetCache()
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  for (const tokenAvailable of [false, true]) {
+    await t.test(tokenAvailable ? "valid personal token" : "missing personal token", async sub => {
+      if (tokenAvailable) writeFileSync(tokenFile, "v3:" + "A".repeat(1100))
+      _test.resetCache()
+      const calls = []
+      sub.mock.method(globalThis, "fetch", async (url, init = {}) => {
+        const { host, pathname } = new URL(url)
+        const headers = new Headers(init.headers)
+        calls.push({ host, pathname, hasDeviceToken: headers.has("x-device-token"),
+          enterpriseId: headers.get("x-enterprise-id"), tenantId: headers.get("x-tenant-id") })
+        if (pathname === refreshPath) return Response.json({ data: { accessToken: "fixture-renewed" } })
+        if (pathname === "/v3/config") return Response.json({ data: { models: [] } })
+        return new Response("fixture reply", { status: 418 })
+      })
+      const plugin = await WorkBuddyAuthPlugin({ client: {} })
+      for (const { host, ...scope } of cases) {
+        calls.length = 0
+        const account = { type: "oauth", access: "fixture-access", refresh: `fixture-${scope.domain}-${tokenAvailable}`,
+          uid: scope.domain, expires: Date.now() + 3600_000, ...scope }
+        const readAuth = async () => account
+        const loader = await plugin.auth.loader(readAuth)
+        const send = (path, body) => loader.fetch(site.endpoint + path, { method: "POST", body: JSON.stringify(body),
+          headers: { "X-Enterprise-ID": "fixture-stale-enterprise", "X-Tenant-ID": "fixture-stale-tenant" } })
+        assert.equal((await send(chatPath, { model: "deepseek-v4.1-flash", reasoning_effort: "low", messages: [{ role: "user", content: "fixture" }] })).status, 418)
+        await send(speechPath, { input: "fixture" })
+        assert.equal((await plugin.auth.usage(readAuth)).signIn, "kept")
+        await liveModels(site, account)
+        assert.equal((await plugin.auth.refresh(account)).access, "fixture-renewed")
+        for (const pathname of [chatPath, "/agenttool/v1/tts", usagePath, "/v3/config", refreshPath]) {
+          assert.ok(calls.some(call => call.pathname === pathname && call.host === host), `${scope.domain}: ${pathname}`)
+        }
+        assert.deepEqual(calls.filter(call => call.hasDeviceToken), [])
+        const expectedScope = scope.enterpriseId ?? null
+        assert.ok(calls.every(call => call.enterpriseId === expectedScope && call.tenantId === expectedScope), scope.domain)
+      }
+      assert.equal(getTuringStatus().lastError, null)
+    })
+  }
 })
 
 test("OAuth cancellation detaches one waiter from the shared worker and stdout rejects excess bytes", async (t) => {
@@ -488,23 +723,16 @@ test("OAuth cancellation detaches one waiter from the shared worker and stdout r
     WORKBUDDY_NODE_BIN: process.execPath,
     WORKBUDDY_DEVICE_TOKEN_FILE: undefined,
   }
-  const original = Object.fromEntries(Object.keys(changes).map(key => [key, process.env[key]]))
-  for (const [key, value] of Object.entries(changes)) {
-    if (value === undefined) delete process.env[key]
-    else process.env[key] = value
-  }
+  setTestEnv(t, changes)
   _test.resetCache()
   t.after(() => {
     _test.resetCache()
-    for (const [key, value] of Object.entries(original)) {
-      if (value === undefined) delete process.env[key]
-      else process.env[key] = value
-    }
     rmSync(root, { recursive: true, force: true })
   })
   const release = join(root, "build", "Release")
   mkdirSync(release, { recursive: true })
   writeFileSync(join(release, "turing_sdk.node"), "test fixture")
+  writeFileSync(join(release, "turing-sdk-variant.json"), '{"variant":"domestic"}')
   writeFileSync(join(root, "package.json"), '{"type":"commonjs"}')
   const fakeToken = "v3:" + "G".repeat(30 * 1024)
   const runs = join(root, "runs")
@@ -535,7 +763,63 @@ test("OAuth cancellation detaches one waiter from the shared worker and stdout r
 
   _test.resetCache()
   writeFileSync(join(root, "index.js"), `module.exports.fetchDeviceToken = () => 'v3:' + 'G'.repeat(${128 * 1024})`)
-  await call(SITES.workbuddy, "GET", path)
+  await assert.rejects(call(SITES.workbuddy, "GET", path), { code: "turing_token_unavailable", reason: "worker-output-too-large" })
   assert.equal(getTuringStatus().lastError, "worker-output-too-large")
-  assert.equal(new Headers(fetchMock.mock.calls.at(-1).arguments[1].headers).has("X-Device-Token"), false)
+  assert.equal(fetchMock.mock.callCount(), 2)
+})
+
+test("macOS setup replaces an SDK symlink and explicit shim discovery requires its pump", { skip: process.platform !== "darwin" }, async t => {
+  const root = realpath(mkdtempSync(join(tmpdir(), "wb-standalone-sdk-")))
+  const app = join(root, "WorkBuddy.app")
+  const shim = join(root, "shim")
+  const sdkDir = join(app, "Contents", "Resources", "app.asar.unpacked", "native", "turing-sdk")
+  const release = join(sdkDir, "build", "Release")
+  mkdirSync(release, { recursive: true })
+  mkdirSync(shim)
+  symlinkSync(sdkDir, join(shim, "sdk"))
+  const token = "v3:" + "T".repeat(1100)
+  writeFileSync(join(sdkDir, "index.js"), `module.exports = {
+    isSupported: () => true,
+    configure: () => {},
+    fetchDeviceToken: async () => '${token}',
+  }\n`)
+  writeFileSync(join(release, "turing_sdk.node"), "isolated test fixture", { mode: 0o755 })
+  writeFileSync(join(release, "turing-sdk-variant.json"), '{"variant":"domestic"}')
+  t.after(() => {
+    _test.resetCache()
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  setTestEnv(t, {
+    WORKBUDDY_TURING_SHIM_DIR: shim,
+    WORKBUDDY_TURING_SDK_DIR: "",
+    WORKBUDDY_DEVICE_TOKEN_FILE: "",
+    WORKBUDDY_APP_PATH: app,
+  })
+  _test.resetCache()
+  const script = fileURLToPath(new URL("../scripts/setup-shim.sh", import.meta.url))
+  const run = spawnSync("bash", [script], { encoding: "utf8", timeout: 20_000 })
+  assert.ifError(run.error)
+  assert.equal(run.status, 0, run.stderr)
+  assert.equal(lstatSync(join(shim, "sdk")).isDirectory(), true)
+  rmSync(app, { recursive: true })
+  assert.equal(_test.resolveSdkDir(), shim)
+  assert.equal(_test.isDomesticSdk(shim), true)
+  assert.equal(getTuringStatus({ checkOnDisk: true }).onDiskError, null)
+
+  process.env.WORKBUDDY_TURING_SDK_DIR = shim
+  await t.test("complete explicit shim is ready and acquires", async () => {
+    assert.equal(getTuringStatus({ checkOnDisk: true }).readyOnDisk, true)
+    const acquired = await getTuringToken()
+    assert.equal(acquired === token, true, getTuringStatus().lastError ?? "unexpected fixture token")
+  })
+  await t.test("explicit shim without cfpump stops before runtime loading", async () => {
+    rmSync(join(shim, "cfpump.node"))
+    _test.resetCache()
+    assert.equal(_test.resolveSdkDir(), "")
+    assert.equal(getTuringStatus({ checkOnDisk: true }).readyOnDisk, false)
+    await assert.rejects(attachTuringToken({ ai: false }, new Headers(), { source: "oauth" }), {
+      code: "turing_token_unavailable", status: 503, reason: "sdk-missing",
+    })
+  })
 })

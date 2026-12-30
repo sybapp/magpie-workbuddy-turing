@@ -1,4 +1,4 @@
-import { attachTuringToken, getTuringStatus } from "./turing-token.mjs"
+import { attachTuringToken, getTuringStatus, TuringTokenUnavailableError } from "./turing-token.mjs"
 import { installedClientWindows, windowsAppDirs } from "./windows-client.mjs"
 // OpenCode provider plugins for WorkBuddy's plans, Tencent's two builds of
 // WorkBuddy (CodeBuddy's desktop agent):
@@ -416,15 +416,19 @@ async function call(site, method, path, headers = {}, body, signal = AbortSignal
     ...headers,
   }
   const route = path.split("?", 1)[0]
-  const domain = String(headers["X-Domain"] ?? "").trim().toLowerCase()
   let attached = false
-  // Keep the device token on the CN OAuth gateway.
-  if (site === SITES.workbuddy && account?.source !== "key" && !enterpriseIdOf(account) &&
-      !Object.entries(reqHeaders).some(([name, value]) => name.toLowerCase() === "x-enterprise-id" && String(value ?? "").trim()) &&
-      (!domain || domain === "www.workbuddy.cn" || domain === "copilot.tencent.com") &&
-      (route === "/v2/plugin/auth/state" || route === "/v2/plugin/auth/token" ||
-       route === "/v2/plugin/auth/token/refresh" || route === "/v2/plugin/login/account")) {
-    attached = await attachTuringToken(site, reqHeaders, account, signal)
+  if (route === "/v2/plugin/auth/state" || route === "/v2/plugin/auth/token" ||
+      route === "/v2/plugin/auth/token/refresh" || route === "/v2/plugin/login/account") {
+    let scope = account
+    if (!scope) {
+      // Only the internal OAuth gateway may derive scope from headers before an account is known.
+      const oauthHeaders = new Headers(reqHeaders)
+      scope = {
+        domain: oauthHeaders.get("x-domain"),
+        enterpriseId: oauthHeaders.get("x-enterprise-id")?.trim() || oauthHeaders.get("x-tenant-id"),
+      }
+    }
+    attached = await attachPersonalTuringToken(site, reqHeaders, scope, signal)
     signal?.throwIfAborted()
   }
   const res = await fetch(site.endpoint + path, {
@@ -465,6 +469,18 @@ function domainOf(site, a) {
 // copilot.tencent.com (product.ioa.json), as the client checks iOA first.
 const CLOUD_HOSTED = [/^[a-z0-9-]+\.sso\.copilot\.tencent\.com$/, /^[a-z0-9-]+\.copilot\.qq\.com$/, /^[a-z0-9-]+\.sso\.codebuddy\.cn$/]
 const IOA = new Set(["tencent.sso.copilot.tencent.com", "tencent.sso.codebuddy.cn"])
+const CN_DEVICE_GATEWAYS = new Set(["www.workbuddy.cn", "copilot.tencent.com"])
+
+function attachPersonalTuringToken(site, headers, account, signal, destination = site.endpoint) {
+  if (site.ai || account?.source === "key" || enterpriseIdOf(account)) return false
+  if (!URL.canParse(destination)) return false
+  const endpoint = new URL(destination)
+  if (endpoint.protocol !== "https:" || !CN_DEVICE_GATEWAYS.has(endpoint.host)) return false
+  // iOA and enterprise domains can use the shared gateway with a different account scope.
+  const domain = typeof account?.domain === "string" ? account.domain.trim().toLowerCase() : ""
+  if (domain && !CN_DEVICE_GATEWAYS.has(domain)) return false
+  return attachTuringToken(site, headers, account, signal)
+}
 
 // endpointOf is where a's requests go: its enterprise's own host for a
 // cloud-hosted enterprise's account, else the site's endpoint. Before
@@ -1099,6 +1115,7 @@ async function fresh(site, client, a, getAuth) {
     else aheadHeld.delete(key)
     return next
   } catch (e) {
+    if (e instanceof TuringTokenUnavailableError) throw e
     if (signInGone(e) && a.source !== "desktop") {
       // WorkBuddy's word that the sign-in can't come back. Without a lock
       // another process may have spent the same refresh token and be
@@ -1185,6 +1202,7 @@ async function refreshed(site, auth, client) {
     try {
       next = await renew(site, a, undefined, undefined, { client, why: "magpie's own renewal near its end" })
     } catch (e) {
+      if (e instanceof TuringTokenUnavailableError) throw e
       if (refreshRefused(e)) refusedOnce(site, a, e)
       if (signInGone(e) && e?.known) throw Object.assign(new Error(`WorkBuddy token refresh: ${unsentWhy(refusedWhy(e), refusedRefresh.get(refusedKey(site, a.refresh))?.at ?? e.heldAt)}`), { signIn: "expired" })
       if (signInGone(e)) throw Object.assign(new Error(`WorkBuddy token refresh: ${e?.said ?? e?.message ?? e}`), { signIn: "expired" })
@@ -1233,6 +1251,8 @@ function sign(site, a, headers) {
   headers.set("X-Agent-Purpose", "conversation")
   headers.set("X-IDE-Name", "WorkBuddy")
   headers.set("X-IDE-Version", appOf(site))
+  headers.delete("X-Enterprise-Id")
+  headers.delete("X-Tenant-Id")
   for (const [k, v] of Object.entries(enterpriseHeaders(a))) headers.set(k, v)
 }
 
@@ -4361,7 +4381,7 @@ async function poll(site, path, headers, retry, deadline, signal, page = "", acc
       missed = 0
       if (data && Object.keys(data).length) return data
     } catch (e) {
-      if (signal?.aborted) throw e
+      if (signal?.aborted || e instanceof TuringTokenUnavailableError) throw e
       if (!(e instanceof WBError)) {
         last = e
         if (++missed >= SIGN_IN.unanswered) throw unreached(site, e, missed)
@@ -4384,7 +4404,7 @@ async function browserSignIn(site) {
       "X-No-Department-Info": "true",
     }, {})
   } catch (e) {
-    if (e instanceof WBError || e?.name === "AbortError") throw e
+    if (e instanceof WBError || e instanceof TuringTokenUnavailableError || e?.name === "AbortError") throw e
     throw unreached(site, e)
   }
   if (!state?.state || !state?.authUrl) throw new Error(`${site.name} gave no sign-in page`)
@@ -4722,8 +4742,9 @@ async function meterAsked(site, a, path, body = {}, signal = AbortSignal.timeout
   const headers = { "Content-Type": "application/json", Accept: "application/json", "User-Agent": agent,
     Authorization: "Bearer " + a.access, "X-User-Id": a.uid ?? "", "X-Domain": domainOf(site, a), "X-Product": "SaaS",
     "X-IDE-Type": "WorkBuddy", ...lang, ...enterpriseHeaders(a) }
-  await attachTuringToken(site, headers, a)
-  return fetch(endpointOf(site, a) + path, {
+  const endpoint = endpointOf(site, a)
+  await attachPersonalTuringToken(site, headers, a, signal, endpoint)
+  return fetch(endpoint + path, {
     method: "POST",
     headers,
     body: JSON.stringify(body),
@@ -4911,6 +4932,7 @@ async function reissued(site, client, getAuth, a, began, asked) {
     const next = await renew(site, a, (n) => saveRenewed(site, client, n, a.refresh), client, said)
     return next.access !== a.access ? { a: next } : { why: "renewing it gave the same token", kind: "unknown" }
   } catch (e) {
+    if (e instanceof TuringTokenUnavailableError) throw e
     if (refreshRefused(e)) {
       // spent by someone else, who saved what it gave, or is saving it;
       // one refused before has been waited for already
@@ -7088,8 +7110,9 @@ async function liveModels(site, a) {
   headers.set("User-Agent", cliAgent(site))
   headers.set("X-Requested-With", "XMLHttpRequest")
   headers.set("Accept", "application/json")
-  await attachTuringToken(site, headers, a)
-  const res = await fetch(endpointOf(site, a) + "/v3/config", { headers, signal: AbortSignal.timeout(15000) })
+  const endpoint = endpointOf(site, a)
+  await attachPersonalTuringToken(site, headers, a, undefined, endpoint)
+  const res = await fetch(endpoint + "/v3/config", { headers, signal: AbortSignal.timeout(15000) })
   const env = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(`${site.name}'s config: HTTP ${res.status}`)
   if (env.code) throw new Error(`${site.name}'s config: ${env.msg} (${env.code})`)
@@ -7432,6 +7455,18 @@ function modelSwapped(site, asked, served) {
     statusText: "Service Unavailable",
     headers: { "content-type": "application/json", "X-Magpie-Sign-In": "kept" },
   })
+}
+
+const withTuringErrorResponse = (handler) => async (input, init) => {
+  try {
+    return await handler(input, init)
+  } catch (error) {
+    if (!(error instanceof TuringTokenUnavailableError)) throw error
+    return Response.json({ error: { message: error.message, type: error.code, code: error.code } }, {
+      status: error.status,
+      headers: { "X-Magpie-Sign-In": "kept" },
+    })
+  }
 }
 
 function swappedBlockOf(key) {
@@ -8014,7 +8049,8 @@ function makePlugin(site) {
     if (Date.now() - (unlisted.get(k) ?? 0) < PRICE_TTL) return null
     try {
       return await listed(a)
-    } catch {
+    } catch (e) {
+      if (e instanceof TuringTokenUnavailableError) throw e
       unlisted.set(k, Date.now())
       if (unlisted.size > 64) unlisted.delete(unlisted.keys().next().value)
       return null
@@ -8062,10 +8098,11 @@ function makePlugin(site) {
     const mark = (r) => (ours.add(r), r)
     const ask = async (path, headers, b) => {
       try {
-        await attachTuringToken(site, headers, a)
-        return await fetch(endpointOf(site, a) + path, { method: "POST", headers, body: b, signal: init?.signal })
+        const endpoint = endpointOf(site, a)
+        await attachPersonalTuringToken(site, headers, a, init?.signal, endpoint)
+        return await fetch(endpoint + path, { method: "POST", headers, body: b, signal: init?.signal })
       } catch (e) {
-        if (init?.signal?.aborted) throw e
+        if (init?.signal?.aborted || e instanceof TuringTokenUnavailableError) throw e
         return mark(speechFailure(502, `${site.name} didn't answer the ${what} request: ${e?.message ?? e}`, "api_error"))
       }
     }
@@ -8274,7 +8311,7 @@ function makePlugin(site) {
           // Messages. A provider-wide base would put /messages under /v2.
           baseURL: "",
           apiKey: "",
-          async fetch(input, init) {
+          fetch: withTuringErrorResponse(async (input, init) => {
             const stored = await getAuth()
             const keyed = stored?.type === "api" ? keyAccount(stored) : null
             if (stored?.type !== "oauth" && !keyed) throw new Error(`${site.name} isn't signed in`)
@@ -8331,6 +8368,7 @@ function makePlugin(site) {
               try {
                 list = await listed(a)
               } catch (e) {
+                if (e instanceof TuringTokenUnavailableError) throw e
                 return notFree(site, model, e?.message ?? String(e))
               }
               if (!list.some((m) => m.id === model && m.free)) return notFree(site, model)
@@ -8373,8 +8411,10 @@ function makePlugin(site) {
               const z = gzipped(completion, b)
               if (z) headers.set("Content-Encoding", "gzip")
               else headers.delete("Content-Encoding")
-              await attachTuringToken(site, headers, a)
-              return fetch(moved(site, a, String(req ? req.url : input)), { ...init, method: init?.method ?? req?.method, headers, body: z ?? b }).then(
+              const endpoint = moved(site, a, String(req ? req.url : input))
+              const requestHeaders = new Headers(headers)
+              await attachPersonalTuringToken(site, requestHeaders, a, init?.signal, endpoint)
+              return fetch(endpoint, { ...init, method: init?.method ?? req?.method, headers: requestHeaders, body: z ?? b }).then(
                 (res) => emptyRefusal(site, a, res, init?.signal),
                 (e) => unanswered(site, a, z ?? b, e, init?.signal),
               )
@@ -8568,7 +8608,7 @@ function makePlugin(site) {
             const conv = headers.get("X-Conversation-ID") ?? ""
             const t = step && conv ? { ...step, conv, turn: headers.get("X-Conversation-Request-ID") ?? "", message: headers.get("X-Conversation-Message-ID") ?? "" } : null
             return kept(t ? reporting(site, a, t, told) : told, res.ok ? accepted(site, a, "a chat") : renewed ? "renewed" : "kept")
-          },
+          }),
         }
       },
       // the account's credits, as magpie's built-in showed them; each
