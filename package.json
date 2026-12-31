@@ -1,6 +1,6 @@
 {
   "name": "magpie-workbuddy-turing-auth",
-  "version": "0.2.92-turing.7",
+  "version": "0.2.92-turing.8",
   "description": "Magpie and OpenCode WorkBuddy provider with WorkBuddy CN Turing Shield SDK support on macOS, Linux (WSL2 and headless Wine), and Windows. Fork adds a pure-JS local Turing v3 device-token generator.",
   "type": "module",
   "main": "./opencode.mjs",

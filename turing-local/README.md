@@ -8,7 +8,7 @@ node token.cjs "uid|enterpriseId"     # 按账号派生独立设备身份
 npm test                              # 等价于 node selftest.cjs
 ```
 
-插件通过 `WORKBUDDY_TURING_LOCAL=1` 启用本目录，调用 `token.cjs` 的 `makeToken({ accountKey })`。
+插件默认使用本目录，调用 `token.cjs` 的 `makeToken({ accountKey })`；设置 `WORKBUDDY_TURING_LOCAL=0` 可退回 SDK/file 模式。
 
 文件：
 

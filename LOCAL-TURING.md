@@ -8,13 +8,15 @@
 
 ## 启用
 
-在 Magpie 容器/进程环境中设置：
+本地 token 生成是**默认行为**，不需要任何环境变量。
+
+如果需要退回 upstream 的 SDK / file / Wine / macOS native 探测链，设置：
 
 ```bash
-WORKBUDDY_TURING_LOCAL=1
+WORKBUDDY_TURING_LOCAL=0
 ```
 
-即可。未设置时保持 upstream 原有行为（SDK / file / Wine / macOS native 探测）。
+显式设置 `WORKBUDDY_DEVICE_TOKEN_FILE` 时仍优先使用该文件（除非同时设置 `WORKBUDDY_TURING_LOCAL=1`）。
 
 ## 生成器
 

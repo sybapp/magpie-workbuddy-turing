@@ -222,22 +222,35 @@ function macNativeRuntime(dir, allowRaw) {
 }
 
 function resolveRuntime() {
-  // 本地生成模式：不加载 SDK，直接用 turing-local/ 里的纯 JS 生成器造 token
-  if (/^(?:1|true|on|yes)$/i.test((process.env.WORKBUDDY_TURING_LOCAL || "").trim())) {
+  // 本地生成模式是默认值：不加载 SDK，直接用 turing-local/ 里的纯 JS 生成器造 token。
+  // 显式覆盖仍然优先：
+  //   WORKBUDDY_TURING_LOCAL=1                 强制本地
+  //   WORKBUDDY_TURING_LOCAL=0                 退回上游探测链
+  //   WORKBUDDY_DEVICE_TOKEN_FILE=<path>       使用外部 token 文件
+  //   WORKBUDDY_TURING_SDK_DIR=<dir>           使用指定 SDK
+  //   WORKBUDDY_TURING_SHIM_DIR=<dir>          使用指定 shim（走上游探测）
+  const localFlag = (process.env.WORKBUDDY_TURING_LOCAL || "").trim()
+  const localOn = /^(?:1|true|on|yes)$/i.test(localFlag)
+  const localOff = /^(?:0|false|off|no)$/i.test(localFlag)
+  const tokenFile = (process.env.WORKBUDDY_DEVICE_TOKEN_FILE || "").trim()
+  const envDir = (process.env.WORKBUDDY_TURING_SDK_DIR || "").trim()
+  const shimDir = (process.env.WORKBUDDY_TURING_SHIM_DIR || "").trim()
+  if (localOn) {
     return { mode: "local", sdkDir: LOCAL_DIR }
   }
-  const tokenFile = (process.env.WORKBUDDY_DEVICE_TOKEN_FILE || "").trim()
   if (tokenFile) {
     return { mode: "file", sdkDir: tokenFile }
   }
-  if (process.platform === "win32") return windowsRuntime(DEFAULT_SHIM_DIRS)
-  const envDir = (process.env.WORKBUDDY_TURING_SDK_DIR || "").trim()
   if (envDir) {
     if (process.platform === "darwin") return macNativeRuntime(envDir, true)
     return existsSync(join(envDir, "build", "Release", "turing_sdk.node"))
       ? { mode: "native", sdkDir: envDir }
       : null
   }
+  if (!localOff && !shimDir) {
+    return { mode: "local", sdkDir: LOCAL_DIR }
+  }
+  if (process.platform === "win32") return windowsRuntime(DEFAULT_SHIM_DIRS)
   if (process.platform === "linux") {
     const runner = loadLinuxRunner()
     if (runner) return runner
