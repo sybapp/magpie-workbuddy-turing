@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { getTuringToken, attachTuringToken, getTuringStatus } from "../turing-token.mjs"
 
 const status0 = getTuringStatus()
-assert.ok(status0.sdkDir, "Local SDK not found. Run npm run setup-shim first.")
+assert.ok(status0.mode, "Local SDK not found. Run npm run setup-shim first.")
 
 const t0 = Date.now()
 const [tok1, tok2] = await Promise.all([getTuringToken(), getTuringToken()])
@@ -46,4 +46,5 @@ console.log(JSON.stringify({
   tokenLen: tok1.length,
   coldMs,
   warmMs,
+  ...(status0.mode === "file" ? { fileMtimeMs: getTuringStatus().fileMtimeMs } : {}),
 }))
