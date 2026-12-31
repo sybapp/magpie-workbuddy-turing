@@ -3063,15 +3063,22 @@ function withGrowth(site, chat, conv, was = "") {
 const reportSession = randomBytes(16).toString("hex")
 
 // machineOf is a stable id for this computer, as the client sends one: a
-// hash, so neither the host's name nor the user's is sent.
+// hash, so neither the host's name nor the user's is sent. In the CN turing
+// setup each WorkBuddy account gets its own machine id, so several accounts
+// on one host are not reported as one shared machine.
 let machine
-function machineOf() {
-  if (machine) return machine
+function machineOf(a) {
   let user = ""
   try {
     user = userInfo().username
   } catch {}
-  return (machine = createHash("sha256").update(`magpie-workbuddy|${hostname()}|${user}`).digest("hex"))
+  const uid = typeof a?.uid === "string" ? a.uid : typeof a?.accountId === "string" ? a.accountId : ""
+  const ent = typeof a?.enterpriseId === "string" ? a.enterpriseId : ""
+  const account = uid || ent ? `|${uid}|${ent}` : ""
+  if (!account && machine) return machine
+  const id = createHash("sha256").update(`magpie-workbuddy|${hostname()}|${user}${account}`).digest("hex")
+  if (!account) machine = id
+  return id
 }
 
 // reportBase is the fields every event carries (the capture's common set).
@@ -3095,7 +3102,7 @@ function reportBase(site, a, code) {
     ideName: "WorkBuddy",
     ideType: "WorkBuddy",
     ideVersion: appOf(site),
-    machineId: machineOf(),
+    machineId: machineOf(a),
     sessionId: reportSession,
     extName: "workbuddy-desktop",
     extVersion: appOf(site),
