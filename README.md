@@ -7,6 +7,8 @@
 
   <p><strong>在 macOS、Windows x64（实验性）、Linux、WSL2 和 Docker 上用 Magpie 接入 WorkBuddy 国内版个人账号。</strong>国际版 <code>workbuddy-ai</code>、企业版和 iOA 账号沿用各自的认证方式。</p>
 
+> **本仓库是 [`wscffaa/magpie-workbuddy-turing`](https://github.com/wscffaa/magpie-workbuddy-turing) 的 fork**，额外加入了纯 JavaScript 本地 Turing v3 `X-Device-Token` 生成模式（无需 TuringShield SDK / Wine / macOS），并按 WorkBuddy 账号隔离设备 token。用法与差异见 [LOCAL-TURING.md](LOCAL-TURING.md)。设置 `WORKBUDDY_TURING_LOCAL=1` 即启用。
+
   <p>
     <a href="https://github.com/wscffaa/magpie-workbuddy-turing/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/wscffaa/magpie-workbuddy-turing/ci.yml?style=flat-square&label=CI" alt="CI status" /></a>
     <a href="https://github.com/wscffaa/magpie-workbuddy-turing/releases"><img src="https://img.shields.io/github/v/release/wscffaa/magpie-workbuddy-turing?style=flat-square&color=2563eb" alt="Latest release" /></a>

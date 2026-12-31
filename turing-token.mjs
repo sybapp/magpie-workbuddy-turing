@@ -9,6 +9,8 @@ import sdkFiles from "./shim/sdk.cjs"
 
 const WORKER_PATH = fileURLToPath(new URL("./turing-worker.cjs", import.meta.url))
 const resolveEntry = createRequire(import.meta.url).resolve
+const requireLocal = createRequire(import.meta.url)
+const LOCAL_DIR = fileURLToPath(new URL([".", "turing-local/"].join("/"), import.meta.url))
 const REFRESH_INTERVAL_MS = 4 * 60 * 1000 // time in memory before looking up a token again
 const TOKEN_MAX_AGE_MS = 5 * 60 * 1000    // time in memory allowed if reacquisition fails
 const FAIL_BACKOFF_MS = 60 * 1000
@@ -33,10 +35,20 @@ const DEFAULT_APP_SDK_DIR = join(
   "turing-sdk",
 )
 
-let cache = null // { token, fetchedAt, ms, fileMtimeMs? }
+// Per-account device tokens: each WorkBuddy account gets its own X-Device-Token
+// (and its own device identity inside the token), so one machine signed in to
+// several accounts is not presented to WorkBuddy as one shared device.
+const caches = new Map() // accountKey -> { token: string, fetchedAt: number, ms: number }
 let lastError = null
-let nextRetryAt = 0
-let inFlight = null
+const retryAtByKey = new Map() // accountKey -> epoch ms
+const inFlightByKey = new Map() // accountKey -> Promise<string>
+function accountKeyOf(account) {
+  if (!account || typeof account !== "object") return ""
+  const uid = typeof account.uid === "string" ? account.uid : ""
+  const id = typeof account.accountId === "string" ? account.accountId : ""
+  const ent = typeof account.enterpriseId === "string" ? account.enterpriseId : ""
+  return [uid || id, ent].join("|")
+}
 
 function disabled() {
   const v = (process.env.MAGPIE_WORKBUDDY_DEVICE_TOKEN || "").trim().toLowerCase()
@@ -210,6 +222,10 @@ function macNativeRuntime(dir, allowRaw) {
 }
 
 function resolveRuntime() {
+  // 本地生成模式：不加载 SDK，直接用 turing-local/ 里的纯 JS 生成器造 token
+  if (/^(?:1|true|on|yes)$/i.test((process.env.WORKBUDDY_TURING_LOCAL || "").trim())) {
+    return { mode: "local", sdkDir: LOCAL_DIR }
+  }
   const tokenFile = (process.env.WORKBUDDY_DEVICE_TOKEN_FILE || "").trim()
   if (tokenFile) {
     return { mode: "file", sdkDir: tokenFile }
@@ -424,28 +440,48 @@ function spawnWorkerOnce(rt) {
   })
 }
 
-async function spawnWorker() {
+async function spawnWorker(accountKey = "") {
   const rt = resolveRuntime()
   if (!rt) {
     lastError = "sdk-missing"
-    nextRetryAt = Date.now() + STRUCTURAL_BACKOFF_MS
+    retryAtByKey.set(accountKey, Date.now() + STRUCTURAL_BACKOFF_MS)
     return ""
+  }
+  if (rt.mode === "local") {
+    const startedAt = Date.now()
+    try {
+      const { makeToken } = requireLocal([".", "turing-local", "token.cjs"].join("/"))
+      const tok = String(makeToken({ accountKey })?.token || "").trim()
+      if (!validDeviceToken(tok)) {
+        lastError = "local-empty"
+        retryAtByKey.set(accountKey, Date.now() + FAIL_BACKOFF_MS)
+        return ""
+      }
+      caches.set(accountKey, { token: tok, fetchedAt: Date.now(), ms: Date.now() - startedAt })
+      lastError = null
+      retryAtByKey.delete(accountKey)
+      return tok
+    } catch (error) {
+      lastError = "local-failed: " + String((error && error.message) || error)
+      retryAtByKey.set(accountKey, Date.now() + FAIL_BACKOFF_MS)
+      return ""
+    }
   }
   if (rt.mode === "file") {
     const res = readTokenFile(rt.sdkDir)
     if (res.token) {
-      cache = { token: res.token, fetchedAt: Date.now(), ms: 0, fileMtimeMs: res.mtimeMs }
+      caches.set(accountKey, { token: res.token, fetchedAt: Date.now(), ms: 0, fileMtimeMs: res.mtimeMs })
       lastError = null
-      nextRetryAt = 0
+      retryAtByKey.delete(accountKey)
       return res.token
     }
     lastError = res.error || "token-file-failed"
-    nextRetryAt = Date.now() + FAIL_BACKOFF_MS
+    retryAtByKey.set(accountKey, Date.now() + FAIL_BACKOFF_MS)
     return ""
   }
   if (!runtimeIsDomestic(rt)) {
     lastError = "sdk-non-domestic"
-    nextRetryAt = Date.now() + STRUCTURAL_BACKOFF_MS
+    retryAtByKey.set(accountKey, Date.now() + STRUCTURAL_BACKOFF_MS)
     return ""
   }
 
@@ -454,32 +490,40 @@ async function spawnWorker() {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     lastRes = await spawnWorkerOnce(rt)
     if (lastRes.tok) {
-      cache = { token: lastRes.tok, fetchedAt: Date.now(), ms: lastRes.ms ?? 0 }
+      caches.set(accountKey, { token: lastRes.tok, fetchedAt: Date.now(), ms: lastRes.ms ?? 0 })
       lastError = null
-      nextRetryAt = 0
+      retryAtByKey.delete(accountKey)
       return lastRes.tok
     }
     if (lastRes.structural || attempt === maxAttempts) break
     await new Promise((r) => setTimeout(r, 300))
   }
   lastError = lastRes.err
-  nextRetryAt = Date.now() + (lastRes.structural ? STRUCTURAL_BACKOFF_MS : FAIL_BACKOFF_MS)
+  retryAtByKey.set(accountKey, Date.now() + (lastRes.structural ? STRUCTURAL_BACKOFF_MS : FAIL_BACKOFF_MS))
   return ""
 }
 
-export async function getTuringToken() {
+export async function getTuringToken(accountKey = "") {
   if (disabled()) return ""
+  const rt = resolveRuntime()
+  // Only the local generator derives a distinct device identity per account;
+  // every other mode keeps upstream's shared token (file/SDK is one device).
+  const key = rt && rt.mode === "local" ? String(accountKey || "") : ""
+  const cache = caches.get(key) || null
   const now = Date.now()
   if (cache && now - cache.fetchedAt < REFRESH_INTERVAL_MS) return cache.token
-  if (now < nextRetryAt) {
+  if (now < (retryAtByKey.get(key) || 0)) {
     return cache && now - cache.fetchedAt < TOKEN_MAX_AGE_MS ? cache.token : ""
   }
-  if (!inFlight) {
-    inFlight = spawnWorker().finally(() => { inFlight = null })
+  let pending = inFlightByKey.get(key)
+  if (!pending) {
+    pending = spawnWorker(key).finally(() => { inFlightByKey.delete(key) })
+    inFlightByKey.set(key, pending)
   }
-  const fresh = await inFlight
+  const fresh = await pending
   if (fresh) return fresh
-  return cache && Date.now() - cache.fetchedAt < TOKEN_MAX_AGE_MS ? cache.token : ""
+  const latest = caches.get(key) || null
+  return latest && Date.now() - latest.fetchedAt < TOKEN_MAX_AGE_MS ? latest.token : ""
 }
 
 // Attaches X-Device-Token for CN WorkBuddy ONLY; never touches workbuddy-ai or API-key sessions.
@@ -487,7 +531,7 @@ export async function attachTuringToken(site, headers, account, signal) {
   if (!site || site.ai || account?.source === "key") return false
   signal?.throwIfAborted()
   if (disabled()) return false
-  const pending = getTuringToken()
+  const pending = getTuringToken(accountKeyOf(account))
   let abort
   let tok
   try {
@@ -519,15 +563,20 @@ export async function attachTuringToken(site, headers, account, signal) {
   return true
 }
 
-export function getTuringStatus({ checkOnDisk = false } = {}) {
+export function getTuringStatus(arg) {
   const rt = resolveRuntime()
   const isDisabled = disabled()
+  const opts = arg && typeof arg === "object" && Object.prototype.hasOwnProperty.call(arg, "checkOnDisk") ? arg : null
+  const account = opts ? undefined : arg
   let onDiskError = null
-  if (checkOnDisk) {
+  if (opts && opts.checkOnDisk) {
     if (!rt) onDiskError = "sdk-missing"
+    else if (rt.mode === "local") onDiskError = existsSync(join(LOCAL_DIR, "token.cjs")) ? null : "sdk-missing"
     else if (rt.mode === "file") onDiskError = readTokenFile(rt.sdkDir).error
     else if (!runtimeIsDomestic(rt)) onDiskError = "sdk-non-domestic"
   }
+  const key = rt && rt.mode === "local" && account !== undefined ? accountKeyOf(account) : ""
+  const cache = caches.get(key) || null
   return {
     disabled: isDisabled,
     mode: rt ? rt.mode : null,
@@ -537,8 +586,9 @@ export function getTuringStatus({ checkOnDisk = false } = {}) {
     ageMs: cache ? Date.now() - cache.fetchedAt : null,
     fileMtimeMs: cache?.fileMtimeMs ?? null,
     lastMs: cache ? cache.ms : null,
+    accounts: caches.size,
     lastError,
-    ...(checkOnDisk ? { onDiskError, readyOnDisk: !isDisabled && onDiskError === null } : {}),
+    ...(opts && opts.checkOnDisk ? { onDiskError, readyOnDisk: !isDisabled && onDiskError === null } : {}),
   }
 }
 
@@ -554,9 +604,10 @@ export const _test = {
   toWinePath,
   toWslWinPath,
   resetCache() {
-    cache = null
+    caches.clear()
     lastError = null
-    nextRetryAt = 0
-    inFlight = null
+    retryAtByKey.clear()
+    inFlightByKey.clear()
   },
+  accountKeyOf,
 }

@@ -1,7 +1,7 @@
 {
   "name": "magpie-workbuddy-turing-auth",
-  "version": "0.2.92-turing.6",
-  "description": "Magpie and OpenCode WorkBuddy provider with WorkBuddy CN Turing Shield SDK support on macOS, Linux (WSL2 and headless Wine), and Windows.",
+  "version": "0.2.92-turing.7",
+  "description": "Magpie and OpenCode WorkBuddy provider with WorkBuddy CN Turing Shield SDK support on macOS, Linux (WSL2 and headless Wine), and Windows. Fork adds a pure-JS local Turing v3 device-token generator.",
   "type": "module",
   "main": "./opencode.mjs",
   "exports": {
@@ -12,6 +12,7 @@
     "opencode.mjs",
     "opencode2.mjs",
     "turing-token.mjs",
+    "turing-local/",
     "windows-client.mjs",
     "turing-worker.cjs",
     "shim/cfpump.c",
@@ -47,7 +48,8 @@
     "setup-shim": "node scripts/setup-shim.mjs",
     "configure-magpie": "node scripts/configure-magpie.mjs",
     "uninstall-shim": "node scripts/uninstall-shim.mjs",
-    "install:win": "powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1"
+    "install:win": "powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1",
+    "test:local": "node turing-local/selftest.cjs"
   },
   "keywords": [
     "magpie",

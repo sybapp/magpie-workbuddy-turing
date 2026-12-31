@@ -1,6 +1,6 @@
 {
   "name": "magpie-workbuddy-turing",
-  "version": "0.2.92-turing.6",
+  "version": "0.2.92-turing.7",
   "description": "Install and verify WorkBuddy CN Turing Shield SDK support in Magpie across macOS, Linux and Windows.",
   "author": {
     "name": "wscffaa",
@@ -9,5 +9,7 @@
   "homepage": "https://github.com/wscffaa/magpie-workbuddy-turing",
   "repository": "https://github.com/wscffaa/magpie-workbuddy-turing",
   "license": "MIT",
-  "skills": ["./skills/magpie-workbuddy-turing"]
+  "skills": [
+    "./skills/magpie-workbuddy-turing"
+  ]
 }
